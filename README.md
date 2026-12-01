@@ -13,8 +13,8 @@
 | `author`（作者本人） | なし | 許可 |
 | `guest`（非フォロワー） | フォロー | 拒否（フォローが必要） |
 | `vip`（フォロー済みVIP） | フォロー → 会員 | 許可 |
-| `buyer`（フォロー済み一般会員） | フォロー → 会員 → 購入 | 許可 |
-| `follower`（フォロー済み一般会員） | フォロー → 会員 → 購入 | 拒否（購入が必要） |
+| `buyer`（フォロー済み・購入済みの一般会員） | フォロー → 会員 → 購入 | 許可 |
+| `follower`（フォロー済み・未購入の一般会員） | フォロー → 会員 → 購入 | 拒否（購入が必要） |
 
 最初にすべての事実を読むと、VIPにも購入履歴を問い合わせることになります。HTTPハンドラに「VIPなら購入を調べない」と書けば、閲覧ルールがハンドラとドメインに分かれます。ドメイン自身が必要なときにDBを読めばルールはまとまりますが、判定が外部状態に依存します。この例で両立が難しいのは、取得の効率、業務ルールをドメイン内で表しきる完全性、判断の純粋性の三つです。[DDDトリレンマの原典](https://enterprisecraftsmanship.com/posts/domain-model-purity-completeness/)・[着想元のDecisionパターン](https://zenn.dev/tellernovel_inc/articles/0193eb68cabb6e)・[同じ仕様を扱うC#版（参照コミット）](https://github.com/Mori-Taiki/DddTrilemmaCsharp/tree/d314ea77709142994d6d06d08c5d0ab083d4dbe1)
 
@@ -51,7 +51,7 @@ data Decision where
     afterPurchase NotOwned = Done (Deny PurchaseRequired)
 ```
 
-`Need (Member viewer) afterMembership` を返した時点では、会員資格はまだ分かりません。サービスが `Vip` と答えれば、`afterMembership Vip` はその場で `Done Allow` を返します。`Standard` と答えたときだけ、新しい要求 `Purchased viewer (identifier story)` が現れます。次の購入確認でどの閲覧者と作品を使うかは、関数を定義した場所の `viewer` と `story` から決まります。会員資格を取得する側に、この分岐や作品IDの引き継ぎを書く必要はありません。
+`Need (Member viewer) afterMembership` を返した時点では、会員資格はまだ分かりません。取得側が `Vip` と答えれば、`afterMembership Vip` はその場で `Done Allow` を返します。`Standard` と答えたときだけ、新しい要求 `Purchased viewer (identifier story)` が現れます。次の購入確認でどの閲覧者と作品を使うかは、関数を定義した場所の `viewer` と `story` から決まります。会員資格を取得する側に、この分岐や作品IDの引き継ぎを書く必要はありません。
 
 ## 解釈器は、要求に答えて続きを呼ぶ
 
@@ -112,7 +112,7 @@ paidProgram viewer key =
           NotOwned -> Return (Deny PurchaseRequired)
 ```
 
-ここでFree Monadから得たいのは、**命令をどう実行するかを決める前に、命令とその続きからプログラムを組み立てられること**です。教科書的な定義 `data Free f r = Pure r | Free (f (Free f r))` では、1段分の命令を表す関手 `f` の中に後続の計算を置き、`fmap` でその先に処理をつなぎます。上の `Program` は、命令 `op a` と継続 `a -> Program op r` を別々に持つ **Freer Monad** の表現です。この形なら命令型 `Fact` に `Functor` インスタンスを用意せずに合成できます。[Freer Monads, More Extensible Effects](https://okmij.org/ftp/Haskell/extensible/more.pdf)・[The Operational Monad Tutorial](https://apfelmus.nfshost.com/articles/operational-monad.html)
+ここでFree Monadから得たいのは、**命令をどう実行するかを決める前に、命令とその続きからプログラムを組み立てられること**です。教科書的な定義 `data Free f r = Pure r | Free (f (Free f r))` では、1段分の命令を表す関手 `f` の中に後続の計算を置き、`fmap` でその先に処理をつなぎます。上の `Program` は、命令 `op a` と継続 `a -> Program op r` を別々に持つ **Freer Monad** の表現です。この形なら、命令を表す型 `Fact` を関手として作り直さずにそのまま合成できます。[Freer Monads, More Extensible Effects](https://okmij.org/ftp/Haskell/extensible/more.pdf)・[The Operational Monad Tutorial](https://apfelmus.nfshost.com/articles/operational-monad.html)
 
 実装の `Decision` には結果型の引数も `Monad` インスタンスもありません。閲覧ルールの中で `afterMembership` や `afterPurchase` を直接渡せば必要な分岐を書けるからです。`interpret` の `Monad m` は別の役割を持ちます。こちらは、選んだ実行先で「回答を取得し、その回答を使って次に進む」という順序を表すための制約です。
 
@@ -122,14 +122,14 @@ paidProgram viewer key =
 |---|---|
 | IDや回答の種類は合っているか | IDには `newtype`、要求と回答にはGADTを使う。列挙した業務ケースの処理漏れは `-Werror=incomplete-patterns` でビルドエラーにする。ワイルドカードで残りを受ける箇所は、この検査で追加漏れに気づけない |
 | 閲覧の可否と拒否理由は正しいか | [DomainSpec](test/DomainSpec.hs) が作者かどうか、公開範囲、料金、フォロー、会員資格、購入の全64通りを業務ルールと照合する |
-| 正しい人・作品の事実だけを読んだか | 作者と閲覧者はともに `UserId`。引数を逆にしたクエリでも型は合う。[StoreSpec](test/StoreSpec.hs) が別の作者や作品のデータを使って確かめる |
-| 余分なSQLを発行していないか | `factQueries` は解釈した要求数。StoreSpecではSQLiteのトレースを取り、実際のSELECT数が「作品取得1回＋事実要求数」と一致するかも確かめる |
+| 正しい人・作品の事実だけを読んだか | 作者と閲覧者はともに `UserId` なので、引数を逆にしたクエリでも型は合う。[StoreSpec](test/StoreSpec.hs) が実DBへの問い合わせで確認し、別の作者や作品のデータで誤って許可しないことも確かめる |
+| 余分なSQLを発行していないか | API応答の `factQueries`（`Report` の `checks` の件数）は解釈した要求数。StoreSpecではSQLiteのトレースを取り、実際のSELECT数が「作品取得1回＋事実要求数」と一致するかも確かめる |
 
 継続はプロセス内の関数です。キューに判定を保存して別プロセスで再開するには、再開地点と入力を直列化できるデータとして表す必要があります。また、問い合わせを途中で打ち切れるのは単件判定での利点です。作品一覧に適用する場合は、共通の事実を一度に読む方法や、SQLでまとめて判定する方法と往復回数を比較する必要があります。
 
 閲覧では、作品と追加の事実を同じSQLite接続の読み取りトランザクションで取得します。判定中の各問い合わせが同じ時点のデータを参照できるのは、このトランザクションによるものです。SQL障害は例外として呼び出し側に伝わります。[Store](src/Story/Store.hs)・[SQLiteの分離性](https://www.sqlite.org/isolation.html)
 
-公開範囲の変更は `changeVisibility :: UserId -> Visibility -> Story -> Either ChangeError Story` で表します。ドメインは最初に作者を確認し、同じ公開範囲への変更も拒否します。成功時だけ、新しいストーリーの公開範囲をDBに保存します。値が不変でも、二つの要求が同じ旧状態を読む競合は起こりえます。そこで変更時は `BEGIN IMMEDIATE` で書き込み権を得てから作品を読みます。ロック待ちの上限は5秒です。同じ変更が続けて処理されると、後の要求は変更済みの値を読んで409になります。[状態遷移](src/Story/Domain.hs)・[保存処理](src/Story/Store.hs)
+公開範囲の変更は `changeVisibility :: UserId -> Visibility -> Story -> Either ChangeError Story` で表します。ドメインは最初に作者を確認し、同じ公開範囲への変更も拒否します。成功時だけ、変更後の作品の公開範囲をDBに保存します。値が不変でも、二つの要求が同じ旧状態を読む競合は起こりえます。そこで変更時は `BEGIN IMMEDIATE` で書き込み権を得てから作品を読みます。ロック待ちの上限は5秒です。同じ変更が続けて処理されると、後の要求は変更済みの値を読んで409になります。[状態遷移](src/Story/Domain.hs)・[保存処理](src/Story/Store.hs)
 
 ## 動かす
 
@@ -183,4 +183,4 @@ cabal test --test-show-details=direct --test-options='--match フォロワー限
 
 ## HTTPの境界
 
-`GET /stories` は作品をID順に返します。`GET /stories/{id}/view?viewer=...` は許可なら200、業務上の拒否なら403です。`PUT /stories/{id}/visibility` は成功なら200、作者以外は403、同じ公開範囲なら409です。作品が見つからなければ404、不正なIDや変更内容なら400です。公開範囲の入力は「全体公開」「フォロワー限定」を受け付けます。`viewer` と `actor` はデモ用にリクエストから受け取ります。実サービスでは認証済みの利用者IDを渡す必要があります。このサンプルは独自のSQLiteスキーマを使います。[HTTP実装](src/Story/Http.hs) · [HTTPの仕様テスト](test/HttpSpec.hs)
+`GET /stories` は作品をID順に返します。`GET /stories/{id}/view?viewer=...` は許可なら200、業務上の拒否なら403です。`PUT /stories/{id}/visibility` は成功なら200、作者以外は403、同じ公開範囲なら409です。作品が見つからなければ404、不正なIDや変更内容なら400です。公開範囲の入力は「全体公開」「フォロワー限定」を受け付けます。`viewer` と `actor` はデモ用にリクエストから受け取ります。実サービスでは認証済みの利用者IDを渡す必要があります。このサンプルは独自のSQLiteスキーマを使います。[HTTP実装](src/Story/Http.hs)・[HTTPの仕様テスト](test/HttpSpec.hs)
